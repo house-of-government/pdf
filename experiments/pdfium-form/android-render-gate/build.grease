@@ -1,8 +1,8 @@
 #!/usr/bin/env grease
 set -eu -o pipefail
 
-if test "$#" -ne 6; then
-    printf '%s\n' 'Usage: grease build.grease /NDK /SDK /arm.tgz /arm64.tgz /public-test.keystore /new-output-directory' >&2
+if test "$#" -ne 7; then
+    printf '%s\n' 'Usage: grease build.grease /NDK /SDK /arm.tgz /arm64.tgz /public-test.keystore /smali.jar /new-output-directory' >&2
     exit 2
 fi
 
@@ -12,20 +12,26 @@ sdk=$(realpath "$2")
 arm=$(realpath "$3")
 arm64=$(realpath "$4")
 signer=$(realpath "$5")
-out=$(realpath -m "$6")
+smali=$(realpath "$6")
+out=$(realpath -m "$7")
 llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 tools="$sdk/build-tools/35.0.0"
-fixture="$source_root/../fixtures/blank-acroform.pdf"
 
 grep -qx 'Pkg.Revision = 27.3.13750724' "$ndk/source.properties"
 grep -qx 'Pkg.Revision=35.0.0' "$tools/source.properties"
 printf '%s\n' \
     "08992009c96cb9c7b9e8bda65a8a2df9847a13c8bd4f8a69048d4d1eead7ad01  $arm" \
     "ed2aabb502a4e2748ca236eaf7bbf5bcaeb4e50a5aca97955138b5b981dfa5b5  $arm64" \
-    "327bc6211284f4ea32955e64066345189169c73c1842523c9b5da320964b4adf  $fixture" | sha256sum -c -
+    "32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  $smali" | sha256sum -c -
 mkdir "$out"
 scratch=$(mktemp -d)
 trap --add EXIT { rm -rf "$scratch"; }
+java -jar "$smali" assemble --api 24 "$source_root/smali" -o "$scratch/classes.dex"
+classes_sha=$(sha256sum "$scratch/classes.dex" | cut -d " " -f 1)
+"$tools/dexdump" -d "$scratch/classes.dex" > "$out/picker-dex.txt"
+grep -Fq android.intent.action.OPEN_DOCUMENT "$out/picker-dex.txt"
+grep -Fq ".openAssetFileDescriptor:" "$out/picker-dex.txt"
+grep -Fq "OpenTask;.render:" "$out/picker-dex.txt"
 
 build_lane() {
     local device=$1 abi=$2 triple=$3 archive=$4 machine=$5 engine_sha=$6
@@ -34,7 +40,6 @@ build_lane() {
 
     mkdir -p "$stage/engine" "$stage/assets/pdfium-notices" "$stage/lib/$abi"
     tar -xzf "$archive" -C "$stage/engine"
-    cp "$fixture" "$stage/assets/blank-acroform.pdf"
     cp "$stage/engine/LICENSE" "$stage/assets/pdfium-notices/"
     cp -R "$stage/engine/licenses" "$stage/assets/pdfium-notices/"
     cp "$stage/engine/lib/libpdfium.so" "$stage/lib/$abi/"
@@ -43,14 +48,15 @@ build_lane() {
     "$llvm/$triple-clang" -shared -fPIC -std=c11 -Wall -Wextra -Wpedantic -Werror \
         -fvisibility=hidden -O2 -isystem "$stage/engine/include" \
         -Wl,-z,defs -Wl,-z,max-page-size=16384 -Wl,-soname,libpdfium_gate.so \
-        "$source_root/gate.c" -L "$stage/engine/lib" -lpdfium -landroid -llog \
+        "$source_root/gate.c" "$source_root/reader.c" -L "$stage/engine/lib" -lpdfium -ljnigraphics -lm \
         -o "$stage/lib/$abi/libpdfium_gate.so"
 
     "$tools/aapt2" link -o "$stage/raw.apk" --manifest "$source_root/AndroidManifest.xml" \
         -I "$sdk/platforms/android-34/android.jar" -A "$stage/assets"
 
+    cp "$scratch/classes.dex" "$stage/classes.dex"
     cd "$stage"
-    zip -q -0 raw.apk "lib/$abi/libpdfium_gate.so" "lib/$abi/libpdfium.so"
+    zip -q -0 raw.apk classes.dex "lib/$abi/libpdfium_gate.so" "lib/$abi/libpdfium.so"
     cd "$source_root"
 
     "$tools/zipalign" -P 16 -f 4 "$stage/raw.apk" "$stage/aligned.apk"
@@ -64,37 +70,35 @@ build_lane() {
     grep -qx 'Number of signers: 1' "$out/$device-signature.txt"
     grep -qx 'Signer #1 certificate SHA-256 digest: de9b1d47c5a65e6d46a204b79dd9ee566b9d3c9832ba81ebc4213d3392e92ff9' "$out/$device-signature.txt"
     "$tools/aapt2" dump badging "$apk" > "$out/$device-package.txt"
-    grep -q "package: name='org.isomorphisms.pdfiumgate.test' versionCode='1'" "$out/$device-package.txt"
+    grep -q "package: name='org.isomorphisms.pdfiumgate.test' versionCode='2'" "$out/$device-package.txt"
     grep -qx "native-code: '$abi'" "$out/$device-package.txt"
     grep -qx "minSdkVersion:'24'" "$out/$device-package.txt"
     grep -qx "targetSdkVersion:'34'" "$out/$device-package.txt"
     case "$(grep '^launchable-activity:' "$out/$device-package.txt")" in
-        "launchable-activity: name='android.app.NativeActivity'  label='' icon=''") ;;
+        "launchable-activity: name='org.isomorphisms.pdfiumgate.test.PaperworkActivity'  label='' icon=''") ;;
         *) printf '%s\n' 'Unexpected launcher' >&2; return 1 ;;
     esac
     if grep -q '^uses-permission:' "$out/$device-package.txt"; then
-        printf '%s\n' 'Unexpected Android permission in fixture harness' >&2
+        printf '%s\n' 'Unexpected Android permission in PDF preview' >&2
         return 1
     fi
     unzip -Z1 "$apk" > "$stage/entries.txt"
-    if grep -q '\.dex$' "$stage/entries.txt"; then
-        printf '%s\n' 'Unexpected DEX in NativeActivity package' >&2
-        return 1
-    fi
+    grep -qx classes.dex "$stage/entries.txt"
+    unzip -p "$apk" classes.dex > "$stage/classes-from-apk.dex"
+    printf '%s  %s\n' "$classes_sha" "$stage/classes-from-apk.dex" | sha256sum -c -
     grep -qx 'assets/pdfium-notices/LICENSE' "$stage/entries.txt"
     "$llvm/llvm-readelf" -W -h -d -n -s "$stage/lib/$abi/libpdfium_gate.so" > "$out/$device-adapter-elf.txt"
     "$llvm/llvm-readelf" -W -h -d -n -s "$stage/lib/$abi/libpdfium.so" > "$out/$device-engine-elf.txt"
     grep -Eq "Machine:[[:space:]]+$machine$" "$out/$device-adapter-elf.txt"
     grep -Eq "Machine:[[:space:]]+$machine$" "$out/$device-engine-elf.txt"
     grep -q 'Shared library: \[libpdfium.so\]' "$out/$device-adapter-elf.txt"
-    grep -Eq 'GLOBAL +DEFAULT +[0-9]+ ANativeActivity_onCreate$' "$out/$device-adapter-elf.txt"
+    grep -Eq 'GLOBAL +DEFAULT +[0-9]+ Java_org_isomorphisms_pdfiumgate_test_OpenTask_render$' "$out/$device-adapter-elf.txt"
     grep -Eq 'description data: 18 00 00 00 72 32 37 64 ' "$out/$device-adapter-elf.txt"
     grep -Eq 'DEFAULT +UND FPDF_RenderPageBitmap$' "$out/$device-adapter-elf.txt"
     grep -Eq 'GLOBAL +DEFAULT +[0-9]+ FPDF_RenderPageBitmap$' "$out/$device-engine-elf.txt"
     unzip -p "$apk" "lib/$abi/libpdfium.so" > "$stage/engine-from-apk.so"
     cmp "$stage/lib/$abi/libpdfium.so" "$stage/engine-from-apk.so"
-    unzip -p "$apk" assets/blank-acroform.pdf > "$stage/fixture-from-apk.pdf"
-    cmp "$fixture" "$stage/fixture-from-apk.pdf"
+    grep -Eq 'DEFAULT +UND FPDF_LoadCustomDocument$' "$out/$device-adapter-elf.txt"
     sha256sum "$apk"
 }
 
