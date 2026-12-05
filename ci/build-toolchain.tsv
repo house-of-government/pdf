@@ -1,2 +1,4 @@
 build_id	target	toolchain	ick_revision	ick_status	ick_evidence
 pdfium-form-host	x86_64-linux	ick	c61e448251744a2f40ad743ebef1a027bdcd2f9d	qualified	experiments/pdfium-form/README.md
+pdfium-render-a1	armv7a-linux-androideabi24	ndk	c61e448251744a2f40ad743ebef1a027bdcd2f9d	gap:NativeActivity window ABI and external PDFium shared link unqualified	experiments/pdfium-form/android-render-gate/README.md
+pdfium-render-c67	aarch64-linux-android24	ndk	c61e448251744a2f40ad743ebef1a027bdcd2f9d	gap:AArch64 NativeActivity and external PDFium shared link unqualified	experiments/pdfium-form/android-render-gate/README.md

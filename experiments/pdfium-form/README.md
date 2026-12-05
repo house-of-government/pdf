@@ -24,6 +24,8 @@ The successful scan path stores two stamp appearances with the print flag. PDFiu
 
 The [historical AndroidX spike](../../notes/androidx-pdf-engine-gate.md) still has no retained phone gate result. Its editable fragment requires Android S extension 18. The upstream PDFium archives above are candidates for a distinct local native route using a bundled engine. Qualify the chosen dependency revision again for any public delivery. [AndroidX editor requirements](https://developer.android.com/reference/androidx/pdf/ink/EditablePdfViewerFragment) · [Historical not-run receipt](https://github.com/Ashtray-Archer/utilities-android-phone-user/blob/7fa6a949e1a51497bfd46d600425d5a18b197bfd/pdf-filler/spike/receipts/NOT_RUN.json)
 
+An [internal NativeActivity package gate](android-render-gate/README.md) covers compile, link and APK inspection for the bundled fixture on both planned ABIs.
+
 ## Next acceptance step
 
 Build an off-device Android producer for the pinned probe and fixtures. Start with a normal document-picker path on a synthetic fixture, a bounded seekable file descriptor or explicit private spool, a visible page, and one Save As copy through a separate destination descriptor. Reuse existing native/direct-DEX Android boundaries for picker and input. Keep the two edited copies available for an independent viewer. Record open, real form value, saved copy, scan text and X separately, Android ABI and SDK extension, artifact digest, and time to first readable page and first accepted edit. The A1 and C67 runs each need their own installed evidence. There is no APK or installed Android result in this host experiment.
