@@ -26,6 +26,10 @@ The Android PDF-filler planning and AndroidX compatibility-gate notes were moved
 
 The acceptance rule remains strict: a host build is build evidence only. It is not target-phone evidence and must not turn device-only receipt fields into PASS.
 
+## Native PDF engine experiment
+
+The [PDFium host gate](experiments/pdfium-form/README.md) fills a synthetic AcroForm, adds a text stamp and X to an image-only PDF, and independently verifies both persisted copies. Android package inspection and host behavior are recorded with separate target evidence.
+
 ## Migrated PDF harvester notes
 
 Durable notes from the former `isomorphisms/harvest-images-from-pdf` branch set now live here:

@@ -1,0 +1,97 @@
+#!/usr/bin/env grease
+set -eu
+
+if test "$#" -ne 2; then
+    printf '%s\n' 'Usage: grease verify.grease /absolute/path/to/ICK /absolute/path/to/pinned-PDFium-extract' >&2
+    exit 2
+fi
+
+experiment=$(dirname "$(realpath "$0")")
+compiler=$(realpath "$1")
+pdfium=$(realpath "$2")
+cc1=$(realpath "$("$compiler" -print-prog-name=cc1)")
+out=$(mktemp -d)
+trap --add EXIT { rm -rf "$out"; }
+
+printf '%s\n' \
+    "45805e3295f2709737fcc87985a8a2341aa8663ff8e4e398d2a9d78dc1283e10  $compiler" \
+    "c09665543aa807967d22bcaf0959aedd970f9d21be309d42170e4bae5a555292  $cc1" \
+    "224f8ece41f7e35891f11c10073b7b7062d7a18e9ef870586162a85c46130f7d  $pdfium/lib/libpdfium.so" \
+    "327bc6211284f4ea32955e64066345189169c73c1842523c9b5da320964b4adf  $experiment/fixtures/blank-acroform.pdf" \
+    "c178a62d59deff4dfce079926b3e4023dcdcba36969da2fd9c21558bd79d5f68  $experiment/fixtures/blank-scanned.pdf" > "$out/sha256"
+sha256sum -c "$out/sha256"
+test "$("$compiler" -dumpmachine)" = x86_64-pc-linux-gnu
+
+"$compiler" -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -fno-link-libatomic \
+    -I "$pdfium/include" "$experiment/probe.c" -L "$pdfium/lib" \
+    "-Wl,-rpath,$pdfium/lib" -lpdfium -o "$out/probe"
+
+"$out/probe" acroform "$experiment/fixtures/blank-acroform.pdf" "$out/acroform.pdf"
+"$out/probe" scan "$experiment/fixtures/blank-scanned.pdf" "$out/scanned.pdf"
+
+for name in acroform scanned; do
+    pdftoppm -f 1 -l 1 -r 72 -gray -singlefile "$experiment/fixtures/blank-$name.pdf" "$out/blank-$name" 2>"$out/poppler.stderr"
+    cmp "$out/poppler.stderr" /dev/null
+    pdftoppm -f 1 -l 1 -r 72 -gray -singlefile "$out/$name.pdf" "$out/filled-$name" 2>"$out/poppler.stderr"
+    cmp "$out/poppler.stderr" /dev/null
+    pdftotext -layout "$out/$name.pdf" "$out/$name.txt" 2>"$out/poppler.stderr"
+    cmp "$out/poppler.stderr" /dev/null
+    grep -qx 'A1 C67' "$out/$name.txt"
+done
+grep -qx 'Control' "$out/acroform.txt"
+test "$(pdftotext "$experiment/fixtures/blank-scanned.pdf" - | tr -d '[:space:]')" = ''
+
+different_region() {
+    convert "$1" -crop "$3" +repage "$out/before-crop.pgm"
+    convert "$2" -crop "$3" +repage "$out/after-crop.pgm"
+    if cmp -s "$out/before-crop.pgm" "$out/after-crop.pgm"; then
+        return 1
+    fi
+    return 0
+}
+
+same_outside_regions() {
+    convert "$1" -fill white -draw "$3" "$out/before-mask.pgm"
+    convert "$2" -fill white -draw "$3" "$out/after-mask.pgm"
+    cmp -s "$out/before-mask.pgm" "$out/after-mask.pgm"
+}
+
+check_form() {
+    different_region "$1" "$2" '125x18+30+82' &&
+    same_outside_regions "$1" "$2" 'rectangle 27,76 269,103'
+}
+
+check_scan() {
+    different_region "$1" "$2" '80x19+48+151' &&
+    different_region "$1" "$2" '17x17+49+225' &&
+    same_outside_regions "$1" "$2" 'rectangle 48,151 127,169 rectangle 49,225 65,241'
+}
+
+check_form "$out/blank-acroform.pgm" "$out/filled-acroform.pgm"
+check_scan "$out/blank-scanned.pgm" "$out/filled-scanned.pgm"
+if check_form "$out/blank-acroform.pgm" "$out/blank-acroform.pgm" ||
+   check_scan "$out/blank-scanned.pgm" "$out/blank-scanned.pgm"; then
+    printf '%s\n' 'Unchanged output was accepted' >&2
+    exit 1
+fi
+
+# Remove a single painted region from the real raster and require rejection.
+for crop in '80x19+48+151' '17x17+49+225'; do
+    convert "$out/blank-scanned.pgm" -crop "$crop" +repage "$out/missing-region.pgm"
+    origin=+${crop#*+}
+    convert "$out/filled-scanned.pgm" "$out/missing-region.pgm" -geometry "$origin" -composite "$out/incomplete.pgm"
+    if check_scan "$out/blank-scanned.pgm" "$out/incomplete.pgm"; then
+        printf 'Missing scan region %s was accepted\n' "$crop" >&2
+        exit 1
+    fi
+done
+
+sha256sum "$out/acroform.pdf" > "$out/before-retry.sha256"
+if "$out/probe" acroform "$experiment/fixtures/blank-acroform.pdf" "$out/acroform.pdf" 2>"$out/retry.stderr"; then
+    printf '%s\n' 'Retry overwrote an existing output' >&2
+    exit 1
+fi
+grep -q 'Cannot create a new output PDF' "$out/retry.stderr"
+sha256sum -c "$out/before-retry.sha256"
+sha256sum -c "$out/sha256"
+printf '%s\n' 'PASS: host AcroForm and scan edits reopen in Poppler; unchanged and incomplete controls rejected.'
