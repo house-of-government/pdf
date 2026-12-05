@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.isomorphisms.pdfiumgate.test" android:versionCode="2" android:versionName="2">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+  <application android:extractNativeLibs="false" android:allowBackup="false"
+      android:label="PDF preview test" android:theme="@android:style/Theme.Material.NoActionBar">
+    <activity android:name=".PaperworkActivity" android:exported="true"
+        android:configChanges="orientation|screenSize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

@@ -1,0 +1,51 @@
+#!/usr/bin/env grease
+set -eu -o pipefail
+
+if test "$#" -ne 2; then
+    printf '%s\n' 'Usage: grease verify-descriptor.grease /absolute/path/to/ICK /absolute/path/to/pinned-PDFium-extract' >&2
+    exit 2
+fi
+
+source=$(dirname "$(realpath "$0")")
+compiler=$(realpath "$1")
+pdfium=$(realpath "$2")
+cc1=$(realpath "$("$compiler" -print-prog-name=cc1)")
+out=$(mktemp -d)
+trap --add EXIT { rm -rf "$out"; }
+
+printf '%s\n' \
+    "45805e3295f2709737fcc87985a8a2341aa8663ff8e4e398d2a9d78dc1283e10  $compiler" \
+    "c09665543aa807967d22bcaf0959aedd970f9d21be309d42170e4bae5a555292  $cc1" \
+    "224f8ece41f7e35891f11c10073b7b7062d7a18e9ef870586162a85c46130f7d  $pdfium/lib/libpdfium.so" \
+    "327bc6211284f4ea32955e64066345189169c73c1842523c9b5da320964b4adf  $source/../fixtures/blank-acroform.pdf" \
+    "c178a62d59deff4dfce079926b3e4023dcdcba36969da2fd9c21558bd79d5f68  $source/../fixtures/blank-scanned.pdf" | sha256sum -c -
+
+"$compiler" -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -fno-link-libatomic \
+    -isystem "$pdfium/include" "$source/reader.c" "$source/check-reader.c" -L "$pdfium/lib" \
+    "-Wl,-rpath,$pdfium/lib" -lpdfium -lm -o "$out/check-reader"
+
+acroform="$source/../fixtures/blank-acroform.pdf"
+scanned="$source/../fixtures/blank-scanned.pdf"
+"$out/check-reader" "$acroform" 0 -1 0 "$out/form.rgba"
+"$out/check-reader" "$scanned" 0 -1 0 "$out/scan.rgba"
+test "$(wc -c < "$out/form.rgba")" -eq 884736
+test "$(wc -c < "$out/scan.rgba")" -eq 884736
+if cmp -s "$out/form.rgba" "$out/scan.rgba"; then
+    printf '%s\n' 'Distinct inputs did not produce distinct page pixels.' >&2
+    exit 1
+fi
+
+# A DocumentsProvider may expose a bounded subsection of another file.
+# A sparse prefix crosses the 32-bit offset boundary without a large allocation.
+offset=4294967552
+size=$(wc -c < "$acroform")
+dd if="$acroform" of="$out/backing" bs=1 seek="$offset" status=none
+printf 'trailer outside selected asset\n' >> "$out/backing"
+"$out/check-reader" "$out/backing" "$offset" "$size" 0 "$out/asset.rgba"
+cmp "$out/form.rgba" "$out/asset.rgba"
+"$out/check-reader" "$out/backing" "$offset" 100000 1 "$out/refused.rgba"
+"$out/check-reader" "$out/backing" 0 -1 2 "$out/refused.rgba"
+"$out/check-reader" "$out/backing" "$offset" 2 3 "$out/refused.rgba"
+cat "$acroform" | "$out/check-reader" /dev/stdin 0 -1 1 "$out/refused.rgba"
+test ! -e "$out/refused.rgba"
+printf '%s\n' 'PASS: AcroForm and scanned first pages, exact asset slice above 4 GiB, bounded and malformed inputs, pipe refusal, retained caller descriptor.'
